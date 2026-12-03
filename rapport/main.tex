@@ -1,0 +1,855 @@
+\documentclass[a4paper, 11pt]{article}
+
+\usepackage[french]{babel}
+\usepackage[french, noheader]{packages/sleek}
+\usepackage[nomessages]{fp}
+\usepackage{packages/sleek-title}
+\usepackage{tabularx}
+
+\addbibresource{references.bib}
+\setcounter{tocdepth}{1}
+\setlength{\emergencystretch}{3em}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\ahat}{\hat\alpha}
+\newcommand{\phat}{\hat p}
+\newcommand{\Q}[1]{\textbf{Q#1}}
+
+\title{Où naît le flou ?}
+\subtitle{Régression, diffusion et jetons discrets face à un futur incertain, \\ mesurés sur un jeu dont le hasard est connu}
+\author{Cédric \textsc{Dada}}
+\date{24 novembre 2026}
+
+\begin{document}
+
+\maketitle
+
+\section*{Résumé}
+
+Un modèle du monde prédit l'image suivante d'un environnement à partir des images passées et de l'action jouée. Quand le
+futur est incertain, la façon dont ce modèle est entraîné décide de ce qu'il dessine : une régression à l'erreur
+quadratique tend vers la moyenne des futurs possibles, donc vers une image floue, alors qu'un modèle génératif est censé
+en tirer un seul. Sur des jeux réels, cette différence se constate mais se mesure mal, faute de connaître la vraie loi des
+futurs. Nous avons construit un mini-jeu de $64\times64$ pixels dont le seul hasard est une bifurcation : un ennemi part à
+droite avec une probabilité $p$ réglable, à gauche sinon. Les deux images possibles se calculent exactement, ce qui permet
+de classer chaque prédiction comme nette (l'une ou l'autre branche), floue (un mélange des deux) ou \enquote{autre}. Cette
+étude exploratoire compare trois familles de prédicteurs à budget d'entraînement égal : une régression (U-Net, erreur
+quadratique), un modèle de diffusion (EDM) échantillonné en 1 à 20 pas, et un modèle à jetons discrets (VQ-VAE suivi d'un
+Transformer). Elle compte 25 entraînements et 46,6~heures de GPU, avec trois graines par modèle principal.
+
+À $p = 0{,}3$, la régression produit une image floue dans 96,7 à 98,2~\% des cas selon la graine, avec une erreur à 1,01 fois
+le minimum théorique. La diffusion à 3 pas tranche dans 89,1 à 91,6~\% des cas ; la part de la branche A parmi ses images
+nettes vaut 0,327, 0,255 et 0,358 selon la graine (moyenne 0,313, intervalle à 95~\% de 0,18 à 0,44). Un seul pas
+d'échantillonnage ne produit pas l'image moyenne : toutes les images sortent hors des deux futurs, et un balayage du niveau
+de bruit initial relie cet échec au peu d'exemples vus à fort bruit pendant l'entraînement. Les jetons tranchent eux aussi,
+mais 39 à 69~\% de leurs images sont classées \enquote{autre}, surtout à cause de la position de l'agent. Pour estimer un
+risque de collision à un pas avec un lecteur affine en l'image, le mélange de la régression se trompe moins que les modèles
+qui tranchent (erreur 0,03 contre 0,16 pour la diffusion). L'ordre s'inverse à 5 pas. Enfin, un planificateur qui se sert
+de la régression comme simulateur subit 0,05 contact par partie pour chaque graine, contre 0,10, 0,15 et 0,00 avec la
+diffusion : avec trois graines et 20 parties, on ne voit pas d'écart.
+
+\vspace{1em}
+\tableofcontents
+\newpage
+
+%% ============================================================================================================
+\section{Introduction}\label{sec:intro}
+
+Un modèle du monde, au sens de \textcite{ha2018worldmodels}, est un réseau qui apprend la dynamique d'un environnement
+pour qu'un agent puisse s'y entraîner ou y planifier sans interagir avec le monde réel. Dans les travaux récents sur les
+jeux vidéo, sa composante centrale prédit l'image suivante à partir de quelques images passées et de l'action jouée :
+DIAMOND le fait par diffusion directement dans l'espace des pixels \parencite{alonso2024diamond}, IRIS en compressant
+chaque image en jetons discrets prédits par un Transformer \parencite{micheli2023iris}.
+
+Ces prédicteurs se heurtent tous à la même difficulté quand le futur n'est pas déterminé par le passé. Si un adversaire
+peut aller à gauche ou à droite, il existe deux images suivantes plausibles. Un réseau entraîné à minimiser l'erreur
+quadratique converge vers leur moyenne pondérée, une image où l'adversaire apparaît à moitié aux deux endroits. Ce flou
+a été observé en prédiction vidéo \parencite{mathieu2016deep, babaeizadeh2018sv2p}, et il a une justification théorique
+précise : l'estimateur d'erreur quadratique minimale moyenne les explications possibles, tandis qu'un échantillonnage
+parfait de la loi a posteriori produit une image nette, au prix d'une erreur quadratique deux fois plus grande
+\parencite{blau2018perception}. DIAMOND rapporte le même phénomène sur le jeu \emph{Boxing} : un seul pas de débruitage
+produit une image floue qui moyenne les mouvements possibles du joueur adverse, alors que plusieurs pas s'engagent sur
+l'un d'eux \parencite[section~5.2]{alonso2024diamond}.
+
+Ces constats restent qualitatifs. Sur un jeu réel, on ignore la loi exacte des futurs : on peut voir qu'une image est
+floue, mais pas dire si elle est le bon mélange, ni si un modèle qui tranche choisit chaque branche aussi souvent qu'il le
+devrait. Nous avons donc construit un environnement minimal où tout est connu : un seul événement aléatoire, de probabilité
+$p$ réglable, dont les deux issues se rendent exactement. Chaque prédiction peut alors être située par rapport aux deux
+futurs possibles, et l'erreur de chaque modèle comparée à un minimum théorique calculable.
+
+Sur ce banc d'essai, nous comparons trois familles de prédicteurs entraînées dans les mêmes conditions, autour de cinq
+questions tirées de la littérature (section~\ref{sec:questions}). L'étude est exploratoire : chaque modèle principal est
+entraîné avec trois graines, et nous rapportons les valeurs de chaque graine, leur moyenne et un intervalle de confiance
+à 95~\%, sans seuil de décision. Voici ce que l'on observe.
+
+\begin{itemize}
+  \item La régression dessine le mélange théorique : son erreur vaut 1,011 à 1,016 fois le minimum de Bayes selon la
+  graine, et la position moyenne de ses images entre les deux futurs vaut 0,297 à 0,300 pour $p = 0{,}3$.
+  \item La diffusion tranche dès 3 pas. La part de la branche A parmi ses images nettes varie de 0,255 à 0,358 d'une
+  graine à l'autre, autour d'une moyenne de 0,313. À un seul pas, elle ne produit pas la moyenne mais des images hors des
+  deux futurs ; un diagnostic supplémentaire relie cet échec aux niveaux de bruit rarement vus à l'entraînement.
+  \item Les jetons discrets tranchent aussi, mais déplacent souvent l'agent ; ces erreurs diminuent quand le dictionnaire
+  grandit. Le rappel d'un petit objet de $2\times2$ pixels, lui, est proche de 98~\% pour tous les modèles et ne les
+  départage pas.
+  \item Pour estimer un risque de collision à un pas, l'image floue de la régression, lue par un détecteur affine, se
+  trompe moins que les modèles qui tranchent. L'ordre s'inverse quand la prédiction s'enchaîne sur 5 pas. En
+  planification, on ne voit pas d'écart entre régression et diffusion avec trois graines.
+\end{itemize}
+
+%% ============================================================================================================
+\section{Questions et attentes tirées de la littérature}\label{sec:questions}
+
+\paragraph{\Q1. Une régression produit-elle bien le mélange des futurs, et les modèles génératifs tranchent-ils ?}
+Le flou des modèles entraînés à l'erreur quadratique est connu depuis les premiers travaux de prédiction vidéo
+\parencite{mathieu2016deep}, et SV2P l'a illustré sur un jeu jouet à direction aléatoire, où le modèle déterministe
+prédit la moyenne \parencite{babaeizadeh2018sv2p}. La théorie dit même quelle image attendre
+\parencite{blau2018perception} : on s'attend à ce que la régression produise le mélange $pA + (1-p)B$ et atteigne le
+minimum théorique de l'erreur, et à ce que la diffusion et les jetons produisent surtout des images nettes. Ce qu'aucun de
+ces travaux ne mesure, faute de vérité terrain, c'est l'écart entre l'image prédite et le mélange exact.
+
+\paragraph{\Q2. Le nombre de pas d'échantillonnage de la diffusion change-t-il ce comportement ?}
+L'observation de DIAMOND sur \emph{Boxing} laisse attendre qu'un modèle de diffusion échantillonné en un seul pas se
+comporte comme une régression \parencite[section~5.2]{alonso2024diamond}. La formulation EDM, sur laquelle repose DIAMOND,
+ne traite pas ce régime : sa figure consacrée au nombre d'évaluations commence à 7 \parencite{karras2022edm}. Nous avons
+mesuré, sur les mêmes réseaux, la part d'images floues à 1, 3, 5 et 20 pas.
+
+\paragraph{\Q3. Les images nettes respectent-elles la probabilité des branches ?}
+Un modèle qui tranche peut le faire avec un biais. \textcite[section~3.2.2]{song2019generative} montrent qu'une dynamique
+de Langevin retrouve mal le poids relatif de deux modes, même avec le score exact ; \textcite{um2024minority} décrivent un
+biais des débruiteurs appris vers les échantillons majoritaires. On peut donc s'attendre à ce que la branche minoritaire
+soit sous-représentée. Des travaux récents commencent à évaluer la calibration des générateurs vidéo contre des lois
+connues \parencite{sadeghi2026calibench} ou sur des jeux synthétiques aux futurs énumérables \parencite{porcher2026flowwm}.
+Notre jeu s'y prête directement : la part de la branche A parmi les images nettes, notée $\phat$, devrait valoir $p$.
+
+\paragraph{\Q4. La taille du dictionnaire des jetons affecte-t-elle les petits détails ?}
+Un modèle à jetons représente chaque image par un nombre fini de codes appris \parencite{vandenoord2017vqvae}. Le titre
+même de DIAMOND, \enquote{les détails visuels comptent}, met en avant ce que cette compression peut perdre
+\parencite{alonso2024diamond}. Notre raisonnement, qui ne vient pas d'un article, était le suivant : un objet de
+$2\times2$ pixels, quatre fois plus petit en côté qu'une case de la grille de jetons, n'a peut-être pas de code propre
+quand le dictionnaire est petit. On s'attend donc à ce qu'il soit moins souvent conservé à petit $K$. Nous avons fait
+varier $K$ de 64 à 1\,024 codes.
+
+\paragraph{\Q5. Le flou change-t-il une décision ?}
+Mesurer la netteté ne dit pas si elle compte pour l'usage d'un modèle du monde. PETS planifie en propageant soit
+l'espérance de la prédiction, soit des tirages, et avertit que de petits biais du modèle s'accumulent vite le long d'une
+trajectoire \parencite[section~5.2]{chua2018pets}. \textcite[section~4.1]{lambert2020objective} mesurent une corrélation de
+$-0{,}06$ à $0{,}59$ entre la précision d'un modèle et la qualité du contrôle obtenu, sur plus de 1\,000 modèles. Nous avons
+mesuré l'effet du flou sur une décision simple, l'estimation du risque de toucher l'ennemi dans les $k$ prochains pas, avec
+deux façons de lire l'image. Notre propre raisonnement laissait attendre un résultat contrasté : un lecteur affine appliqué
+au mélange exact $pA + (1-p)B$ renvoie exactement le bon risque, le flou ne devrait donc gêner qu'un lecteur à seuil. Nous
+avons enfin fait jouer un planificateur à la manière de PlaNet \parencite{hafner2019planet}, avec chaque modèle comme
+simulateur, pour voir si le flou lui fait subir plus de contacts.
+
+%% ============================================================================================================
+\section{Dispositif expérimental}\label{sec:dispositif}
+
+\subsection{Un jeu dont le hasard tient en une seule bifurcation}
+
+Le jeu se joue sur une image RGB de $64\times64$ pixels (figure~\ref{fig:jeu}). L'agent, un carré bleu de $4\times4$
+pixels, se déplace de 2 pixels par pas selon l'une des cinq actions (immobile, haut, bas, gauche, droite). Il doit ramasser
+un petit objet jaune de $2\times2$ pixels (+1 point) en évitant un ennemi rouge ($-1$ point par contact). Quatre piliers et un
+mur d'enceinte l'arrêtent. Un obstacle mobile gris clair rebondit sur les murs de façon entièrement déterministe : il sert
+de témoin, puisqu'un modèle n'a aucune raison de le prédire flou.
+
+L'ennemi va et vient sur un rail horizontal au centre de l'image, à 6 pixels par pas. Chaque fois qu'il repasse au centre,
+soit un pas sur six, il choisit sa direction au hasard : droite avec la probabilité $p$, gauche sinon. C'est la
+\emph{bifurcation}, et c'est la seule source de hasard du jeu. Les deux positions possibles au pas suivant sont distantes de
+12 pixels, si bien que les deux images futures, notées $A$ (droite) et $B$ (gauche), ne diffèrent que par la position de
+l'ennemi. Comme le rendu est une fonction exacte de l'état du jeu, on peut calculer $A$ et $B$ pour n'importe quel état :
+c'est le \emph{rendu contrefactuel} sur lequel repose toute la mesure.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_jeu.pdf}
+  \caption{Un état de bifurcation et ses deux futurs. L'ennemi (rouge) est au centre de son rail : au pas suivant, il
+  sera à droite avec une probabilité $p = 0{,}3$ (futur A) ou à gauche (futur B). L'image de droite est la moyenne
+  pondérée des deux futurs, que devrait produire un modèle entraîné à l'erreur quadratique. L'agent est le carré bleu,
+  le petit objet le carré jaune, l'obstacle mobile le carré gris clair.}
+  \label{fig:jeu}
+\end{figure}
+
+\subsection{Données}
+
+Les épisodes durent 100 pas et sont joués par deux bots : un bot aléatoire et un bot glouton qui se dirige vers le petit
+objet. Chaque jeu de données d'entraînement compte 400\,000 transitions par valeur de $p$, avec un jeu de validation
+séparé de 20\,000 transitions. Le modèle reçoit les 4 dernières images et l'action, et doit prédire l'image suivante. Le
+jeu de test contient 2\,000 états de bifurcation figés, communs à tous les modèles. Entraînement, validation et test sont
+tirés de flux aléatoires distincts, et un test automatique vérifie qu'aucun contexte de test n'apparaît à l'entraînement.
+
+La taille du jeu d'entraînement a été fixée après un premier essai. Avec 100\,000 transitions, une régression voyait
+chaque transition 22 fois et finissait par mémoriser l'issue des bifurcations vues : sa perte d'entraînement descendait à
+0,46 fois le minimum théorique, ce qui est impossible sans connaître la branche tirée, et sa perte de validation remontait
+de 49~\%. Avec 400\,000 transitions (5,6 passages), ce phénomène disparaît. L'annexe~\ref{app:surapprentissage} détaille
+cet essai, écarté de toutes les analyses.
+
+\subsection{Trois familles de prédicteurs}
+
+Les trois familles ont des tailles proches, de 5,87 à 6,59 millions de paramètres (tableau~\ref{tab:familles}), et voient le
+même nombre d'images : 34\,800 pas d'optimisation par lots de 64, soit 2\,227\,200 exemples. Aucune moyenne glissante des
+poids n'est utilisée, pour qu'aucune famille ne bénéficie d'un réglage propre. Les détails d'entraînement sont en
+annexe~\ref{app:details}.
+
+\begin{table}[ht]
+  \centering\small
+  \begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{4.3cm}Yr@{}}
+    \toprule
+    Famille & Modèle & Ce que la sortie représente & Paramètres \\
+    \midrule
+    Régression & U-Net \parencite{ronneberger2015unet}, une passe, erreur quadratique & l'espérance conditionnelle de l'image suivante & 5,87~M \\
+    Diffusion & même U-Net, préconditionnement et bruit d'EDM \parencite{karras2022edm}, échantillonneur d'Euler à $n$ pas & un tirage de la loi de l'image suivante & 6,01~M \\
+    Jetons & VQ-VAE \parencite{vandenoord2017vqvae} sur une grille de $8\times8$ jetons, puis Transformer causal \parencite{vaswani2017attention}, température 1 & un tirage, jeton par jeton, parmi $K$ codes & 5,91 à 6,59~M \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Les trois familles comparées. Le modèle à jetons répartit son budget entre le VQ-VAE (40~\% des pas) et le
+  Transformer (60~\%). Sa taille varie avec le dictionnaire : 5,91~M de paramètres à $K = 64$, 6,04~M à $K = 256$,
+  6,59~M à $K = 1\,024$.}
+  \label{tab:familles}
+\end{table}
+
+\subsection{Mesurer le flou sans juger à l'œil}\label{sec:instrument}
+
+\paragraph{Position entre les deux futurs.} Pour chaque état de test, on connaît les deux images possibles $A$ et $B$.
+Une prédiction $\hat y$ est projetée sur le segment qui les relie, comme on projette une couleur sur le segment
+premier plan--fond en détourage d'images \parencite{wang2007matting} :
+\begin{equation}
+  \ahat = \operatorname{clip}_{[0,1]}\!\left(\frac{\langle \hat y - B,\, A - B\rangle}{\delta^2}\right),
+  \qquad
+  \rho = \frac{\lVert \hat y - (\ahat A + (1-\ahat) B)\rVert}{\delta},
+  \qquad \delta = \lVert A - B\rVert .
+\end{equation}
+La coordonnée $\ahat$ dit où l'image se situe entre $B$ ($\ahat = 0$) et $A$ ($\ahat = 1$) ; $\rho$ dit à quelle distance du
+segment elle se trouve. Avec $\varepsilon = 0{,}2$, une prédiction est classée \emph{nette-A} si $\ahat \ge 0{,}8$,
+\emph{nette-B} si $\ahat \le 0{,}2$, \emph{floue} entre les deux, et \emph{autre} si $\rho$ dépasse $\rho_{\max}$,
+c'est-à-dire si l'image n'est ni l'un des futurs ni leur mélange (objet déplacé ou disparu, bruit).
+
+\paragraph{Régler $\rho_{\max}$ sans regarder les modèles.} Le seuil $\rho_{\max}$ est réglé sur des images synthétiques :
+des futurs exacts auxquels on ajoute un bruit gaussien d'écart-type 0,01, dont on retient le quantile à 99,5~\% de $\rho$.
+Sur les 8\,000 paires des quatre jeux de test, on obtient $\rho_{\max} = 0{,}160$. Avec ce seuil, le classifieur retrouve la
+position des mélanges synthétiques avec une erreur moyenne de 0,001 sur $\ahat$ et classe correctement 99,5~\% des images
+pures bruitées. La part d'images \enquote{autre} dépend de ce choix et ne doit pas être lue comme une mesure absolue : à un
+seuil deux fois plus bas, plus aucune image pure bruitée n'est reconnue. Recalculées sur les sorties des modèles, les parts
+d'images floues et \enquote{autre} bougent pourtant peu entre la moitié et le double du seuil retenu
+(annexe~\ref{app:sensibilite}).
+
+\paragraph{Un minimum théorique pour l'erreur quadratique.} Pour un état de bifurcation, un prédicteur qui ignore la
+branche tirée commet une erreur quadratique moyenne au moins égale à
+\begin{equation}
+  \min_{\hat y}\; \mathbb E\,\lVert \hat y - Y\rVert^2 = p\,(1-p)\,\delta^2 ,
+  \qquad\text{atteint pour } \hat y^\star = p\,A + (1-p)\,B ,
+\end{equation}
+puisque $\mathbb E\lVert\hat y - Y\rVert^2 = p\lVert \hat y - A\rVert^2 + (1-p)\lVert \hat y - B\rVert^2$. C'est le
+plancher de Bayes. Un générateur parfait, qui tire $A$ ou $B$ indépendamment de la vraie issue, se trompe de branche avec la
+probabilité $2p(1-p)$ et a donc une erreur double. Nous rapportons le rapport entre l'erreur d'un modèle et ce plancher : il
+vaut 1 pour une régression idéale et 2 pour un générateur idéal. Ce rapport est calculé contre la loi exacte des deux
+futurs ; calculé contre l'issue effectivement tirée, il permet aussi de repérer un modèle qui \enquote{connaîtrait} la
+branche, son rapport tombant alors sous 1.
+
+\paragraph{Une variante restreinte au rail de l'ennemi.} Comme $\rho$ est normalisé par $\delta$, qui ne mesure que le
+déplacement de l'ennemi, un agent décalé d'un seul pixel suffit à classer une image comme \enquote{autre}, même si la
+bifurcation est parfaitement tranchée. Après les premiers résultats, nous avons ajouté une mesure secondaire : les mêmes
+$\ahat$ et $\rho$ calculés sur les seuls pixels où $A$ et $B$ diffèrent, dilatés de 2 pixels. Elle sépare deux questions,
+\enquote{la bifurcation est-elle tranchée ?} et \enquote{le reste de l'image est-il juste ?}. Elle réutilise le seuil
+$\rho_{\max}$ réglé sur l'image entière ; sur le rail, le même bruit synthétique donne des distances bien plus faibles, si
+bien que ce seuil y est permissif et que les \enquote{autre} au rail sont un minorant.
+
+\paragraph{Autres mesures.} Le \emph{rappel du petit objet} est la part des prédictions où l'objet de $2\times2$ pixels
+est retrouvé à sa place. Le \emph{suivi à 16 pas} est obtenu en laissant chaque modèle enchaîner 16 prédictions sur
+250 états de test, en lui redonnant à chaque pas ses propres images : c'est la part des trajectoires où l'agent et l'obstacle
+mobile sont encore retrouvés à moins de 3 pixels de leur vraie position au 16\textsuperscript{e} pas.
+
+\subsection{Contrôles}
+
+Trois modèles supplémentaires vérifient que l'instrument mesure bien ce qu'on lui prête. Un \emph{régresseur oracle}
+reçoit en entrée la branche réellement tirée : il n'a plus de raison de produire du flou. Une régression et une diffusion
+sont entraînées à $p = 0$, où le jeu devient déterministe : on ne devrait y voir aucun flou, quel que soit le nombre de pas.
+
+\subsection{Plan d'expériences et statistiques}
+
+Le c\oe ur de l'étude compare les trois familles à $p = 0{,}3$ sur trois graines d'entraînement chacune. S'y ajoutent les
+trois contrôles, un axe $K$ (jetons à $K = 64$ et $K = 1\,024$, trois graines chacun), une grille de $16\times16$ jetons à
+$K = 256$ (une graine) et un axe $p$ ($p = 0{,}1$ et $0{,}5$ pour les trois familles, une graine). Les 25 entraînements ont
+demandé 46,6~heures sur un GPU NVIDIA T4 : 2,3 à 2,7~heures pour une régression ou une diffusion, environ 1~heure pour un
+modèle à jetons, 3,2~heures pour la grille fine.
+
+Avec trois graines, nous donnons toujours la valeur de chaque graine, puis leur moyenne et un intervalle de confiance à
+95~\% fondé sur la loi de Student à 2 degrés de liberté ($t = 4{,}30$) : la moyenne plus ou moins 4,30 fois l'écart-type
+divisé par $\sqrt 3$. L'écart entre deux familles est encadré par un intervalle de Welch, qui n'apparie pas les graines ;
+quand on compare deux façons d'échantillonner les mêmes réseaux (1 et 3 pas de diffusion), l'écart est calculé graine par
+graine. Pour une proportion mesurée sur une seule graine, comme $\phat$, l'intervalle est celui, exact, de
+Clopper-Pearson. Trois graines voient mal les petits effets : un écart réel d'un écart-type entre deux familles n'a que
+16~\% de chances d'être vu, un écart de deux écarts-types 46~\%, de trois écarts-types 78~\%. Quand l'intervalle d'un écart
+contient zéro, nous écrivons simplement qu'on ne voit pas d'écart avec trois graines.
+
+%% ============================================================================================================
+\section{Résultats}\label{sec:resultats}
+
+\subsection{L'instrument et les contrôles}
+
+Le classifieur a d'abord été vérifié sur images synthétiques, sans aucun modèle (section~\ref{sec:instrument}). Les
+trois régressions du c\oe ur ont un rapport au plancher de Bayes de 1,011, 1,016 et 1,013, et leur rapport calculé contre
+l'issue tirée (0,986 à 0,995) ne montre aucun signe de fuite d'information sur la branche. L'oracle produit 98,8~\% d'images
+nettes et aucune image floue. À $p = 0$, ni la régression ni la diffusion ne produisent d'image floue, à 1 comme à 3 pas.
+Ce dernier contrôle compte pour la question~2 : la diffusion à un pas y donne bien zéro image floue, mais 100~\% d'images
+\enquote{autre}, alors même que le jeu est déterministe.
+
+\subsection{Q1 : la régression produit le mélange, la diffusion et les jetons tranchent}
+
+La figure~\ref{fig:echantillons} montre trois états de test tels que les voit chaque famille, et le
+tableau~\ref{tab:principal} rassemble les mesures. Sur les 2\,000 états de test, la régression produit une image floue
+dans 98,2, 96,7 et 97,9~\% des cas selon la graine (moyenne 97,6~\%, intervalle de 95,6 à 99,6~\%). Son erreur vaut 1,01
+fois le plancher de Bayes et sa coordonnée moyenne $\ahat$ vaut 0,297 à 0,300 pour $p = 0{,}3$ : elle dessine le mélange
+théorique. La diffusion à 3 pas produit 91,2, 89,1 et 91,6~\% d'images nettes (moyenne 90,7~\%) et 3,7 à 5,4~\% d'images
+floues. L'écart de flou entre les deux familles vaut 0,931, avec un intervalle de Welch de 0,912 à 0,950. L'erreur de la
+diffusion vaut 1,90 à 2,12 fois le plancher selon la graine, autour de la valeur 2 d'un générateur qui tire une branche au
+hasard.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_echantillons.pdf}
+  \caption{Trois états du jeu de test (lignes), avec les deux futurs possibles A et B, puis la prédiction de chaque
+  famille (graine 0, $p = 0{,}3$). La régression dessine l'ennemi aux deux positions, plus pâle à droite (poids 0,3) qu'à
+  gauche. La diffusion à un pas produit le même mélange mais sur un fond granuleux. À 3 pas, la diffusion et les jetons
+  dessinent un ennemi net, à droite ou à gauche selon le tirage.}
+  \label{fig:echantillons}
+\end{figure}
+
+\begin{table}[ht]
+  \centering\footnotesize\setlength{\tabcolsep}{4pt}
+  \input{tableaux/principal.tex}
+  \caption{Mesures principales à $p = 0{,}3$ sur les 2\,000 états de test, moyennes sur trois graines
+  ($^\dagger$ : une seule graine ; valeurs par graine en annexe~\ref{app:graines}). \emph{Rail} : part d'images
+  \enquote{autre} quand la mesure est restreinte aux pixels du rail de l'ennemi. $\phat$ : part de la branche A parmi les
+  images nettes ; il n'est pas donné pour la régression, qui ne produit que 8 à 39 images nettes par graine. Le suivi à
+  16 pas n'est pas mesuré pour l'oracle, qui a besoin de la branche tirée à chaque pas.}
+  \label{tab:principal}
+\end{table}
+
+Les modèles à jetons tranchent eux aussi : aucune de leurs images n'est floue, quelle que soit la graine ou la taille du
+dictionnaire. Mais une grande part de leurs prédictions est classée \enquote{autre}, et cette part varie beaucoup d'un
+entraînement à l'autre : 54 à 73~\% à $K = 64$, 39 à 69~\% à $K = 256$, 30 à 36~\% à $K = 1\,024$. La mesure restreinte au
+rail de l'ennemi (figure~\ref{fig:classes}) montre où se trouvent ces erreurs. À $K = 256$, la part d'\enquote{autre} y tombe
+à 15,5, 19,1 et 12,1~\% selon la graine : la plupart de ces images ont tranché la bifurcation, et leur erreur est ailleurs.
+Sur 25 images \enquote{autre} par graine, la part de l'écart au segment $[B, A]$ qui se concentre sur les pixels de l'agent
+vaut 58, 75 et 62~\%. Avec 25 images par graine, c'est un ordre de grandeur, mais il désigne l'agent, souvent décalé d'un ou
+deux pixels ou dédoublé à la frontière entre deux jetons. Pour la régression, le même découpage va dans le même sens : ses
+rares images \enquote{autre} (1,4~\%) deviennent floues quand on regarde le seul rail, et 95~\% de leur écart vient du reste
+de l'image (graine 0).
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_classes.pdf}
+  \caption{Répartition des 2\,000 prédictions de test entre images nettes, floues et \enquote{autre}, moyenne sur trois graines
+  (une pour l'oracle). À gauche, la mesure principale sur l'image entière ; à droite, la variante restreinte au rail de
+  l'ennemi, qui ignore les erreurs commises ailleurs dans l'image.}
+  \label{fig:classes}
+\end{figure}
+
+\paragraph{Ce que l'on peut en dire.} Sur ce jeu, la régression produit le mélange attendu par la théorie, à 1~\% près de
+son minimum d'erreur, et cela pour les trois graines. La diffusion à 3 pas et les jetons tranchent la bifurcation. Pour les
+jetons, la part d'images \enquote{autre} mesure surtout des erreurs sur l'agent, et elle dépend beaucoup de la graine.
+
+\subsection{Q2 : un seul pas de diffusion ne produit pas la moyenne}
+
+Nous attendions, comme sur \emph{Boxing}, qu'un seul pas d'échantillonnage produise des images floues. Les deux mesures,
+sur l'image entière et sur le rail, ne racontent pas la même chose, et nous les donnons côte à côte.
+
+Sur l'image entière, la diffusion à un pas ne produit aucune image floue, pour les trois graines : toutes ses prédictions
+sont classées \enquote{autre}, et son erreur vaut 2,12 fois le plancher en moyenne. Mesuré graine par graine, l'écart de flou
+entre 1 et 3 pas vaut $-0{,}045$ (intervalle de $-0{,}066$ à $-0{,}024$) : un pas donne même un peu moins d'images floues que
+trois. La figure~\ref{fig:echantillons} montre pourquoi : l'image contient bien un mélange des deux positions de l'ennemi,
+mais posé sur un fond granuleux qui l'éloigne du segment $[B, A]$. Le contrôle à $p = 0$ donne le même résultat, 100~\%
+d'images \enquote{autre}, sur un jeu sans aucun hasard : cet échec n'est donc pas lié à la bifurcation.
+
+Sur le rail de l'ennemi, la diffusion à un pas produit une image floue dans 52,9, 49,3 et 46,0~\% des cas selon la graine,
+et une image nette dans 44 à 50~\% des cas. À 3 pas, la part floue au rail n'est que de 3,8 à 5,7~\%. L'écart apparié vaut
+alors $+0{,}447$ (intervalle de 0,367 à 0,527). Sur la bifurcation elle-même, un pas produit donc bien plus de mélanges que
+trois, sans atteindre le flou quasi systématique de la régression.
+
+\paragraph{Diagnostic : le niveau de bruit de départ.} Un échantillonneur d'Euler à un pas part d'un bruit pur de niveau
+$\sigma_{\max} = 80$ et renvoie directement la sortie du débruiteur. En théorie, cette sortie est la moyenne conditionnelle.
+Mais pendant l'entraînement, le niveau de bruit suit la loi log-normale d'EDM, $\ln\sigma \sim \mathcal N(-1{,}2\,;\,1{,}2^2)$
+\parencite{karras2022edm}. Sur 2\,227\,200 exemples, on attend en espérance environ 21\,400 exemples au-dessus de
+$\sigma = 5$, 525 au-dessus de 20, et moins de 4 au-dessus de 80. Le réseau n'a presque jamais appris à débruiter au niveau
+où l'échantillonneur à un pas le sollicite.
+
+Pour tester cette explication sans réentraîner, nous avons échantillonné chaque modèle en un pas depuis des niveaux de
+départ de 1 à 80, et comparé le résultat à un débruiteur \emph{exact}, calculable analytiquement pour notre jeu à deux
+issues (figure~\ref{fig:sigma}). Ce diagnostic a été ajouté après les premiers résultats. Le débruiteur exact ne produit pas
+toujours du flou : partant d'un bruit pur, quand $\sigma$ est inférieur à la distance $\delta \approx 15$ entre les deux
+futurs (mesurée à l'échelle du réseau, où les pixels vont de $-1$ à $1$), le bruit suffit à faire pencher l'estimation vers
+une branche, et l'image sort nette. L'annexe~\ref{app:exact} donne le calcul. Le flou n'apparaît qu'aux grands $\sigma$, avec
+99,7~\% d'images floues à $\sigma = 80$.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_sigma.pdf}
+  \caption{Diffusion échantillonnée en un seul pas depuis différents niveaux de bruit $\sigma$, pour les trois graines,
+  comparée au débruiteur exact (en noir ou en gris). La bande bleue marque la zone $\sigma = 5$ à 10, où le réseau suit la
+  référence. À droite, la dispersion de la position $\ahat$ : celle de la référence se resserre autour de $p$ quand $\sigma$
+  augmente, celle du réseau s'élargit.}
+  \label{fig:sigma}
+\end{figure}
+
+Le réseau suit cette référence là où l'entraînement l'a beaucoup exposé, et seulement là. À $\sigma = 5$, il produit 35 à
+46~\% d'images floues selon la graine, contre 34~\% pour le débruiteur exact ; à $\sigma = 10$, 50 à 57~\% contre 56~\%.
+Moins de 10~\% des images y sont classées \enquote{autre}. À partir de $\sigma = 20$, toutes ses images redeviennent
+\enquote{autre}, et la distance médiane au segment croît : de 0,21 à 0,23 selon la graine à $\sigma = 20$, de 0,36 à 0,41 à
+$\sigma = 80$. La dispersion de $\ahat$ s'élargit au lieu de se resserrer : à $\sigma = 80$, son 5\textsuperscript{e} centile
+vaut environ 0,03 et son 95\textsuperscript{e} de 0,78 à 0,91 selon la graine, contre 0,24 et 0,37 pour la référence. Aux très
+petits $\sigma$ (1 et 2), le réseau échoue aussi, mais pour une autre raison : le point de départ, un bruit pur de moyenne
+nulle, s'écarte alors fortement des images bruitées vues à l'entraînement, dont la moyenne par pixel vaut $-0{,}77$.
+
+\paragraph{Ce que l'on peut en dire.} Sur l'image entière, un pas de diffusion ne produit pas l'image moyenne, mais des
+images hors des deux futurs, y compris sans hasard. Sur la bifurcation seule, il produit environ une image floue sur deux.
+Le balayage de $\sigma$ suggère que l'échec tient à la couverture des niveaux de bruit pendant l'entraînement, plutôt qu'à
+la nature du problème ; c'est une explication compatible avec nos mesures, pas une preuve.
+
+\subsection{Q3 : la proportion des branches, proche de $p$ en moyenne, varie d'une graine à l'autre}
+
+À 3 pas, la part de la branche A parmi les images nettes vaut, pour $p = 0{,}3$ (figure~\ref{fig:calibration}, à gauche) :
+0,327 (intervalle de Clopper-Pearson de 0,306 à 0,349), 0,255 (0,235 à 0,276) et 0,358 (0,336 à 0,380). Chaque valeur
+repose sur plus de 1\,780 images nettes, si bien que la dispersion vient d'une graine à l'autre et non de l'échantillonnage.
+La moyenne des trois graines, 0,313, est proche de $p$, mais son intervalle va de 0,18 à 0,44 : avec trois graines, on ne
+peut ni affirmer ni exclure un biais de quelques points. Les jetons à $K = 256$ donnent 0,258, 0,260 et 0,313.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_calibration.pdf}
+  \caption{Proportion de la branche A parmi les images nettes, avec intervalles de Clopper-Pearson à 95~\%. À gauche, selon
+  le nombre de pas de la diffusion, pour les trois graines ; la croix grise donne la prédiction d'un débruiteur exact en une
+  dimension, échantillonné avec le même schéma d'Euler. À droite, selon la vraie probabilité $p$, pour une graine.}
+  \label{fig:calibration}
+\end{figure}
+
+La calibration n'est pas monotone en $n$ : la moyenne sur trois graines vaut 0,313 à 3 pas, 0,265 à 5 pas et 0,302 à 20 pas,
+et la graine 1 reste la plus basse à chaque fois (0,255, 0,216, 0,250). Un débruiteur exact en une dimension, échantillonné
+avec le même schéma d'Euler, prévoit $\phat = 0{,}187$ à 3 pas, 0,230 à 5 pas et 0,270 à 20 pas, par le seul effet de la
+discrétisation (annexe~\ref{app:exact}). Les réseaux entraînés sont plus proches de $p$ que cette idéalisation.
+
+L'axe $p$, mené sur une seule graine, ajoute une observation qui rejoint \textcite{um2024minority}. À $p = 0{,}5$, la diffusion
+donne environ 0,52 à 3, 5 et 20 pas. À $p = 0{,}1$, elle sous-représente la branche rare : $\phat = 0{,}072$ à 3 pas, 0,030
+à 5 pas et 0,058 à 20 pas, avec des intervalles de Clopper-Pearson qui excluent tous 0,1 (figure~\ref{fig:calibration}, à
+droite). Les jetons donnent 0,086 à $p = 0{,}1$ (intervalle de 0,067 à 0,108).
+
+\paragraph{Ce que l'on peut en dire.} En moyenne sur trois graines, la diffusion tire les branches dans une proportion
+proche de $p$, et plus proche que ne le prévoit le débruiteur exact en une dimension. D'une graine à l'autre, la proportion
+s'écarte de $p$ de quelques points, dans un sens ou dans l'autre. À $p = 0{,}1$, sur une seule graine, la branche rare semble
+sous-représentée ; il faudrait d'autres graines pour le dire.
+
+\subsection{Q4 : le dictionnaire des jetons compte, mais la mesure du petit objet sature}
+
+Le rappel du petit objet vaut 98,1~\% à $K = 64$, 98,2~\% à $K = 256$ et 98,4~\% à $K = 1\,024$ (figure~\ref{fig:k}).
+L'écart entre $K = 64$ et $K = 1\,024$, $-0{,}27$ point, a un intervalle de Welch de $-1{,}1$ à $+0{,}5$ point : on ne voit
+pas d'écart avec trois graines. La mesure, surtout, est au plafond pour \emph{tous} les modèles de l'étude, de 97,65 à
+98,8~\%, y compris la régression floue et l'oracle (98,8~\%). Le VQ-VAE seul, qui ne fait que coder puis décoder l'image
+vraie, retrouve l'objet dans 99,15 à 100~\% des cas. Deux raisons l'expliquent : l'objet est immobile, donc facile à recopier
+depuis les images de contexte, et notre grille de $8\times8$ jetons est plus fine que celle d'IRIS, qui code une image de
+$64\times64$ pixels en $4\times4$ jetons \parencite{micheli2023iris}. Chaque jeton couvre ici $8\times8$ pixels, contre
+$16\times16$ chez IRIS.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_k.pdf}
+  \caption{Modèles à jetons selon la taille $K$ du dictionnaire (points : graines ; trait : moyenne ; étoile : grille de
+  $16\times16$ jetons à $K = 256$, une graine). Le rappel du petit objet reste près de 98~\%, les autres mesures
+  s'améliorent avec $K$.}
+  \label{fig:k}
+\end{figure}
+
+Les autres mesures évoluent toutes dans le même sens quand $K$ augmente. La part d'images \enquote{autre} passe de 54, 62 et
+73~\% à $K = 64$ à 30, 32 et 36~\% à $K = 1\,024$ (écart de 0,31, intervalle de 0,09 à 0,53). Sur le rail, elle passe de 15
+à 19~\% à 10 à 12~\%. L'erreur passe de 3,51 à 2,84 fois le plancher en moyenne, et le suivi à 16 pas de 4~\% (6, 3 et 4~\%
+selon la graine) à 21~\% (22, 20 et 19~\%). Un dictionnaire plus riche décrit mieux l'agent et la scène, alors que la
+bifurcation elle-même est tranchée quel que soit $K$. Affiner la grille à $16\times16$ jetons à $K = 256$ va dans le même sens
+(39~\% d'images \enquote{autre}, une graine), pour un entraînement trois fois plus long. L'annexe~\ref{app:suivi} examine si
+les mesures à un pas permettent de prévoir le suivi à 16 pas.
+
+\paragraph{Ce que l'on peut en dire.} Notre mesure du petit objet ne pouvait pas répondre à la question : elle sature pour
+tous les modèles, avant même la prédiction. Ce que $K$ change, sur ce jeu, c'est la justesse du reste de l'image et la
+tenue sur 16 pas. Pour tester l'idée de départ, il faudrait une grille plus grossière, de $4\times4$ jetons comme IRIS, ou
+un objet mobile que le modèle ne puisse pas recopier.
+
+\subsection{Q5 : le flou aide à estimer un risque immédiat, pas un risque lointain}
+
+\paragraph{Mesure.} On retient les états de test où le risque de contact dans les $k$ pas suivants dépend de la branche, soit
+265 états à $k = 1$, 419 à $k = 3$ et 552 à $k = 5$. Le coût exact $C^\star = p\,C_A + (1-p)\,C_B$ se calcule à partir des
+deux futurs. Chaque modèle prédit les $k$ images suivantes en enchaînant ses propres prédictions, une fois pour la régression,
+huit fois pour les générateurs, et l'on y lit le contact entre l'agent et l'ennemi. Le \emph{lecteur doux} mesure la part de
+rouge sous la position de l'agent, une quantité affine en l'image ; le \emph{lecteur à seuil} répond oui ou non selon que
+cette part dépasse 0,5. Sur de vraies images du jeu, sans modèle, ce lecteur retrouve l'événement de contact
+dans 100~\% des cas, sur 30\,000 images dont 887 contacts.
+
+\paragraph{Risque à un pas.} La figure~\ref{fig:risque} donne l'erreur moyenne $\lvert \hat C - C^\star\rvert$. Avec le lecteur
+à seuil, la régression se trompe de 0,302 en moyenne contre 0,167 pour la diffusion à 3 pas (écart de 0,135, intervalle de
+Welch de 0,112 à 0,159) : son image floue ne franchit jamais le seuil. Avec le lecteur doux, c'est l'inverse : la régression se
+trompe de 0,022, 0,036 et 0,034 selon la graine, contre 0,150 à 0,163 pour la diffusion et 0,200 à 0,234 pour les jetons
+(écart régression moins diffusion de $-0{,}128$, intervalle de $-0{,}146$ à $-0{,}110$). Le mélange contient la probabilité du
+contact, que le lecteur affine restitue directement, alors que les modèles qui tranchent paient la variance de leurs 8 tirages.
+La diffusion fait à peine moins bien qu'un générateur parfait limité à 8 tirages (0,132), mesuré avec un prédicteur factice
+construit à partir du vrai jeu.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_risque.pdf}
+  \caption{Erreur d'estimation du risque de contact avec l'ennemi selon l'horizon $k$, moyenne sur trois graines. Les
+  croix donnent deux références mesurées sans modèle entraîné : l'image moyenne exacte, et un générateur parfait limité à
+  8 tirages.}
+  \label{fig:risque}
+\end{figure}
+
+\paragraph{L'avantage disparaît avec l'horizon.} Au-delà d'un pas, l'erreur de la régression avec le lecteur doux croît
+vite : 0,166 à $k = 3$ et 0,321 à $k = 5$, alors que l'image moyenne exacte resterait à 0,002. La diffusion passe de 0,159 à
+0,232 seulement. À $k = 3$, on ne voit pas d'écart entre les deux familles ($-0{,}017$, intervalle de $-0{,}049$ à $+0{,}015$) ;
+à $k = 5$, la régression se trompe davantage ($+0{,}088$, intervalle de 0,042 à 0,135). La régression reçoit en entrée ses
+propres images floues, qu'elle n'a jamais vues à l'entraînement : c'est l'accumulation de biais contre laquelle PETS met en
+garde \parencite[section~5.2]{chua2018pets}. Cette lecture est plausible, mais nous ne l'avons pas isolée par une
+expérience dédiée.
+
+La figure~\ref{fig:rollouts} montre ce que voit un modèle quand il enchaîne ses prédictions. La régression floute l'ennemi à
+chaque bifurcation (pas $t+1$, $t+7$ et $t+13$), puis reçoit ce mélange en entrée au pas suivant. La diffusion, elle, choisit
+une branche et la suit de façon cohérente : ici, ce n'est pas celle qui s'est réalisée, mais c'est un futur possible. Pour
+les objets déterministes, la régression reste la plus fidèle : l'agent et l'obstacle sont encore retrouvés à moins de
+3 pixels après 16 pas dans 100~\% de ses trajectoires, contre 81~\% pour la diffusion à 3 pas et 7~\% pour les jetons à
+$K = 256$ (tableau~\ref{tab:principal}). Ce qui dégrade l'estimation du risque de la régression aux horizons lointains semble
+donc être sa représentation de l'événement aléatoire, et non la dynamique du reste de la scène.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_rollouts.pdf}
+  \caption{Seize pas prédits à partir du même état de test, chaque modèle recevant ses propres prédictions en entrée (graine 0).
+  En haut, ce qui s'est réellement passé. La régression dessine un ennemi double aux pas de bifurcation $t+1$, $t+7$ et $t+13$.
+  La diffusion suit l'autre branche que celle de la réalité, de façon cohérente sur les seize pas.}
+  \label{fig:rollouts}
+\end{figure}
+
+\paragraph{Planifier dans le modèle.} Nous avons ensuite fait planifier un agent dans chaque modèle, à la manière de PlaNet
+\parencite{hafner2019planet}. À chaque pas d'une partie jouée dans le vrai jeu, le planificateur tire 32 suites de
+8 actions, les fait imaginer par le modèle (une prédiction par suite pour la régression, quatre tirages pour la diffusion à
+3 pas), lit le contact dans les images avec le lecteur doux, et joue la première action de la meilleure suite. Chaque modèle
+joue les mêmes 20 parties de 100 pas. Ces réglages ont été réduits avant la campagne pour tenir dans le budget (une
+première validation utilisait 50 parties et 64 suites). Avec le vrai jeu comme simulateur et les réglages finaux, le
+planificateur subit 0,30 contact par partie et marque 4,9 points de plus que le bot aléatoire. Les modèles à jetons sont
+restés hors de cette mesure : d'après leur débit d'inférence sur T4 (43 images par seconde, contre 714 pour la régression),
+elle leur aurait demandé environ 16~heures de GPU par modèle.
+
+\begin{table}[ht]
+  \centering\footnotesize
+  \begin{tabular}{@{}lrrll@{}}
+    \toprule
+    Joueur & Graines & Parties & Contacts par partie & Score \\
+    \midrule
+    Bot aléatoire & -- & 20 & 4,15 & $-4{,}10$ \\
+    Planificateur, vrai jeu & -- & 20 & 0,30 & 0,80 \\
+    Planificateur, image moyenne exacte & -- & 20 & 0,05 & 0,80 \\
+    Planificateur, régression & 3 & 20 & 0,05 (0,05 ; 0,05 ; 0,05) & 1,03 (1,10 ; 0,95 ; 1,05) \\
+    Planificateur, diffusion $n = 3$ & 3 & 20 & 0,08 (0,10 ; 0,15 ; 0,00) & 0,93 (0,90 ; 0,90 ; 1,00) \\
+    \bottomrule
+  \end{tabular}
+  \caption{Planification dans le modèle, $p = 0{,}3$, réglages finaux (20 parties, 32 suites d'actions) : moyenne sur trois
+  graines, valeur de chaque graine entre parenthèses. Le score compte +1 par petit objet ramassé et $-1$ par contact. Les
+  20 parties sont les mêmes pour tous les joueurs. L'image moyenne exacte est le vrai jeu qui renvoie $pA + (1-p)B$ au lieu
+  de tirer la branche.}
+  \label{tab:planification}
+\end{table}
+
+Le tableau~\ref{tab:planification} donne le résultat. Avec la régression, le planificateur subit 0,05 contact par partie pour
+chacune des trois graines, soit exactement un contact en 20 parties ; avec la diffusion, 0,10, 0,15 et 0,00. L'écart de la
+régression moins la diffusion vaut $-0{,}03$ contact par partie, avec un intervalle de Welch de $-0{,}22$ à $+0{,}16$ ; pour le
+score, $+0{,}10$, de $-0{,}06$ à $+0{,}26$. On ne voit pas d'écart avec trois graines. Les deux modèles appris subissent moins
+de contacts que le vrai jeu échantillonné. Le vrai jeu, comme la diffusion, ne donne que quatre tirages du futur par suite
+d'actions, alors que l'image moyenne fournit directement au lecteur affine le risque attendu. Le vrai jeu réglé pour rendre
+l'image moyenne exacte va dans ce sens : 0,05 contact par partie, autant que la régression apprise, contre 0,30 pour le vrai
+jeu échantillonné. Dans la première configuration validée avant la campagne (50 parties, 64 suites), ces deux chiffres
+valaient 0,02 et 0,16.
+
+Les contacts sont rares : avec 20 parties, un seul contact vaut 0,05 par partie, et l'écart-type entre graines de la
+diffusion, 0,076, est du même ordre que les écarts que l'on chercherait à voir. Vingt parties et trois graines ne suffisent
+pas à voir un écart de l'ordre de 0,1 contact par partie. Sur les six modèles, la corrélation de rang entre le score du
+planificateur et la qualité d'image vaut $-0{,}64$ avec la part d'images nettes et $+0{,}65$ avec le suivi à 16 pas ; sur six
+points, elle n'est pas interprétable seule. La mesure a demandé 15~minutes de GPU par modèle de régression et 2,9~heures par
+modèle de diffusion, soit 9,5~heures en tout.
+
+\paragraph{Ce que l'on peut en dire.} Lu par un détecteur affine, le mélange de la régression estime mieux le risque à un pas
+que les modèles qui tranchent ; lu par un détecteur à seuil, il l'estime moins bien. À 5 pas, quand la régression s'appuie sur
+ses propres images floues, l'ordre s'inverse avec le lecteur doux. En planification, avec 20 parties et trois graines, on ne
+voit pas d'écart entre régression et diffusion, et la rareté des contacts limite ce que cette mesure peut montrer. Une
+explication possible, que nous n'avons pas testée, est que planifier demande seulement de classer les suites d'actions entre
+elles, pas d'estimer le risque exactement.
+
+\subsection{Quand $p$ s'éloigne de 0,5, le classifieur ne voit plus le flou}
+
+L'axe $p$ met en évidence une limite de l'instrument, connue dès sa conception mais qui devient visible ici
+(figure~\ref{fig:p}). À $p = 0{,}1$, la régression est classée \enquote{nette} dans 98,65~\% des cas et floue dans aucun. Son
+comportement n'a pourtant pas changé : son erreur vaut toujours 1,02 fois le plancher, et sa coordonnée moyenne
+$\ahat = 0{,}095$ suit $p$. Le mélange $0{,}1\,A + 0{,}9\,B$ tombe simplement sous $\varepsilon = 0{,}2$, et le classifieur le
+range parmi les images nettes-B. Une figure du flou en fonction de $p$ qui ne montrerait que la part d'images floues
+suggérerait une conclusion fausse, à savoir que la régression cesse d'être floue quand l'événement devient rare. Elle doit être
+lue avec $\ahat$ et le rapport au plancher.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.85\linewidth]{figures/fig_p.pdf}
+  \caption{Régression selon la probabilité $p$ (une graine). À gauche, la part d'images classées floues s'effondre à
+  $p = 0{,}1$. À droite, la position moyenne $\ahat$ suit pourtant $p$ : le modèle produit toujours le mélange exact, mais
+  celui-ci tombe dans la zone grisée que le classifieur range parmi les images nettes.}
+  \label{fig:p}
+\end{figure}
+
+\paragraph{Ce que l'on peut en dire.} La part d'images floues n'est une bonne mesure du flou que si $p$ reste loin de 0 et de
+1. Au-delà, la position $\ahat$ et le rapport au plancher décrivent mieux ce que fait le modèle.
+
+%% ============================================================================================================
+\section{Déroulé de l'étude}\label{sec:deroule}
+
+L'étude n'a pas suivi un plan figé du début à la fin. Voici, dans l'ordre, les étapes et les changements qu'elles ont
+entraînés.
+
+\paragraph{Le jeu, l'instrument et le budget.} Le jeu et le classifieur ont été conçus en premier, et le classifieur vérifié
+sur images synthétiques avant tout entraînement. La mesure du débit d'inférence sur T4 a montré que l'extension
+\enquote{décision}, avec ses réglages initiaux (50 parties et 64 suites d'actions), aurait coûté plus de GPU que la campagne
+d'entraînement elle-même. Elle a été ramenée à 20 parties et 32 suites, pour tous les modèles.
+
+\paragraph{Le premier entraînement et la mémorisation.} La première régression, entraînée sur 100\,000 transitions, a mémorisé
+l'issue des bifurcations au lieu de produire le mélange (annexe~\ref{app:surapprentissage}). Le jeu d'entraînement est passé à
+400\,000 transitions pour toutes les familles, l'essai a été conservé et une alerte automatique a été ajoutée aux courbes
+d'entraînement.
+
+\paragraph{Une relecture avant la campagne.} Une relecture du code d'analyse a trouvé deux défauts. Avec 1\,000 états de test
+et une prédiction par état, aucune graine ne pouvait fournir assez d'images nettes pour estimer $\phat$ avec précision : le jeu
+de test est passé à 2\,000 états, ce qui a obligé à régler de nouveau $\rho_{\max}$. Par ailleurs, la correction pour
+comparaisons multiples prévue n'était pas appliquée par le code ; l'analyse présentée ici n'utilise plus de seuils de
+décision, et donne à la place les valeurs par graine et des intervalles.
+
+\paragraph{De Colab à Kaggle.} La campagne a commencé sur Colab, qui libérait le GPU à chaque mise en veille. Elle a été
+déplacée sur Kaggle, en sessions successives avec reprise depuis les points de sauvegarde.
+
+\paragraph{Ce que montraient les premiers modèles.} Les premiers modèles évalués ont révélé deux surprises : la diffusion à un
+pas classée à 100~\% \enquote{autre}, et la moitié des images des jetons dans la même classe. Nous avons alors ajouté la mesure
+restreinte au rail, l'analyse de la répartition des \enquote{autre} entre l'agent et le reste de l'image, puis le balayage du
+niveau de bruit $\sigma$. La campagne s'est poursuivie avec les modèles du c\oe ur, puis l'axe $K$ et la grille fine, puis
+l'axe $p$, qui a fait apparaître la limite de l'instrument à $p = 0{,}1$.
+
+\paragraph{L'extension \enquote{décision}.} L'estimation du risque puis la planification ont été mesurées en dernier, sur les
+modèles déjà entraînés, pour environ 10~heures de T4.
+
+%% ============================================================================================================
+\section{Discussion}\label{sec:discussion}
+
+\paragraph{Le flou de la régression est une information, pas seulement un défaut.} La régression ne produit pas une image
+approximativement floue : elle produit, à 1~\% près, l'espérance conditionnelle de l'image suivante. Cette image contient la
+probabilité de chaque branche, et un lecteur affine peut l'exploiter mieux qu'un échantillon. C'est l'usage qui décide de la
+valeur du flou. Pour estimer un risque immédiat, il vaut mieux qu'un tirage ; pour estimer un risque lointain, il se dégrade
+vite, parce que le modèle se retrouve face à des entrées qu'il n'a jamais rencontrées. Pour choisir une action, nous ne voyons
+pas d'écart avec la diffusion, mais la mesure a peu de puissance. Ces constats rejoignent celui de
+\textcite{lambert2020objective} : la précision d'un modèle et son utilité pour le contrôle ne se confondent pas.
+
+\paragraph{L'échec à un pas de la diffusion n'est pas celui de \emph{Boxing}.} DIAMOND observe qu'un pas unique moyenne les
+futurs \parencite[section~5.2]{alonso2024diamond}. Sur l'image entière, nous observons autre chose : un pas unique produit des
+images hors des futurs possibles, y compris sur un jeu déterministe. Notre balayage du bruit de départ montre que le réseau se
+comporte comme le débruiteur exact aux niveaux de bruit bien représentés à l'entraînement, et s'en écarte là où l'entraînement
+ne l'a presque jamais exposé. Une différence de recette pourrait expliquer l'écart avec DIAMOND. D'après les fichiers de
+configuration publiés avec son code, DIAMOND échantillonne depuis $\sigma_{\max} = 5$ et non 80, tire le niveau de bruit
+d'entraînement d'une loi log-normale centrée plus haut ($\ln\sigma \sim \mathcal N(-0{,}4\,;\,1{,}2^2)$, bornée à 20) et ajoute
+un bruit de décalage. Un pas depuis $\sigma = 5$ tomberait dans la zone où notre réseau suit la référence. C'est une hypothèse,
+que l'on pourrait tester en échantillonnant nos modèles en un pas depuis $\sigma_{\max} = 5$, ou en les entraînant avec cette
+recette. Elle suggère surtout de regarder, avant d'interpréter un échantillonnage à très peu de pas, quels niveaux de bruit
+l'entraînement a réellement couverts.
+
+\paragraph{La calibration des modèles qui tranchent varie avec la graine.} En moyenne, la diffusion à 3 et 20 pas tire les
+branches dans une proportion proche de $p$, et plus proche que ne le prévoyait le calcul sur un débruiteur exact. Mais d'une
+graine à l'autre, la proportion va de 0,255 à 0,358 à 3 pas, et la branche rare semble sous-représentée à $p = 0{,}1$. Pour un
+modèle du monde utilisé à estimer des fréquences d'événements, ces écarts compteraient : un événement de probabilité 0,1 prédit
+avec une fréquence de 0,03 à 0,07 serait sous-estimé d'un facteur 1,4 à 3,3.
+
+\paragraph{Les jetons séparent deux sortes d'erreurs.} Les modèles à jetons tranchent la bifurcation comme la diffusion, mais
+commettent davantage d'erreurs ailleurs dans l'image, surtout sur la position de l'agent. Ces erreurs diminuent quand le
+dictionnaire grandit et s'accumulent sur 16 pas. Notre mesure du petit objet, elle, n'était pas assez exigeante pour voir
+l'effet que nous cherchions.
+
+%% ============================================================================================================
+\section{Limites}\label{sec:limites}
+
+\paragraph{Un seul jeu, très simple.} Toutes les observations portent sur un environnement de $64\times64$ pixels avec une seule
+bifurcation à deux issues. Elles montrent ce que font ces familles de modèles quand l'incertitude est connue ; elles ne disent
+pas comment ces comportements se combinent dans un jeu réel, où plusieurs événements aléatoires se superposent.
+
+\paragraph{Peu de graines.} Les comparaisons principales reposent sur trois graines par famille, les axes $p$ et la grille fine
+sur une seule. Avec trois graines, un effet de deux écarts-types entre deux familles n'a que 46~\% de chances d'être vu. Ne pas
+voir d'écart ne prouve donc pas qu'il n'y en a pas.
+
+\paragraph{Un budget égal en images, pas en calcul.} Les trois familles voient le même nombre d'images, mais un modèle à jetons
+s'entraîne en environ une heure contre 2,3 à 2,7 pour les deux autres, et la taille des modèles varie de 12~\%. L'axe $K$ fait
+varier à la fois le dictionnaire et le nombre de paramètres (de 5,91 à 6,59~M).
+
+\paragraph{Les choix de l'instrument.} La part d'images \enquote{autre} dépend du seuil $\rho_{\max}$, réglé sur un bruit
+synthétique ; elle bouge peu entre la moitié et le double de ce seuil (annexe~\ref{app:sensibilite}). Le seuil
+$\varepsilon = 0{,}2$ empêche de voir le flou quand $p$ est proche de 0 ou de 1. La mesure restreinte au rail réutilise un seuil
+réglé sur l'image entière. Enfin, le classifieur n'a pas été comparé à un jugement humain : la correspondance entre ses classes
+et ce que verrait un observateur reste à établir.
+
+\paragraph{Deux ajustements après le premier entraînement.} La taille du jeu d'entraînement (annexe~\ref{app:surapprentissage})
+et celle du jeu de test, portée de 1\,000 à 2\,000 états, ont été modifiées après le premier entraînement réel, avant toute
+comparaison entre familles. Ces deux changements s'appliquent identiquement à tous les modèles, et le premier essai est
+conservé, mais ils rendent ces deux réglages moins indépendants des données que les autres.
+
+%% ============================================================================================================
+\section{Conclusion}\label{sec:conclusion}
+
+Sur un jeu dont le hasard est entièrement connu, on peut mesurer ce qui n'est d'habitude que constaté. Une régression à
+l'erreur quadratique dessine l'espérance exacte des futurs, à 1~\% de son minimum théorique, pour chacune des trois graines.
+Un modèle de diffusion tranche dès trois pas d'échantillonnage et tire les branches dans une proportion proche de $p$ en
+moyenne, avec des écarts de quelques points d'un entraînement à l'autre. Un seul pas ne produit pas la moyenne attendue sur
+l'image entière, et ce défaut se retrouve aux niveaux de bruit que l'entraînement a peu couverts. Les modèles à jetons tranchent
+aussi, au prix d'erreurs sur le reste de l'image que la taille du dictionnaire réduit.
+
+Pour l'usage des modèles du monde, le dernier résultat est peut-être le plus utile. Le flou porte la probabilité des issues, et
+un lecteur affine en tire une meilleure estimation du risque immédiat qu'un échantillon. Cet avantage disparaît quand le modèle
+doit s'appuyer sur ses propres prédictions pour estimer un risque lointain. En planification, nous ne voyons pas d'écart entre
+régression et diffusion, sur des contacts rares et 20 parties par modèle. Prolonger ce travail demanderait plus de graines et de
+parties, la planification avec les modèles à jetons et avec un lecteur à seuil, et une mesure des petits détails capable de
+départager les modèles, avec une grille de jetons plus grossière ou un objet mobile.
+
+\printbibliography[heading=bibintoc, title={Références}]
+
+%% ============================================================================================================
+\newpage
+\appendix
+
+\section{Un premier essai écarté : la mémorisation des bifurcations}\label{app:surapprentissage}
+
+Le premier entraînement réel, une régression à $p = 0{,}3$ sur 100\,000 transitions, ne se comportait pas comme une
+régression. Sur le jeu de test, alors de 1\,000 états, son erreur valait 1,47 fois le plancher de Bayes au lieu d'environ 1, et
+seulement 22,5~\% de ses images étaient classées floues, contre 97,6~\% après correction ; la proportion de la branche A parmi
+ses images nettes valait 0,158.
+
+Les courbes d'entraînement donnent la cause (figure~\ref{fig:surapprentissage}). Sur 34\,800 pas par lots de 64, le modèle voyait
+chaque transition environ 22 fois. Sa perte de validation atteignait son minimum vers le pas 8\,000, puis remontait de 49~\%
+jusqu'à la fin, pendant que sa perte d'entraînement continuait de baisser jusqu'à 0,46 fois le plancher de Bayes du jeu
+d'entraînement. Or ce plancher ne peut être franchi qu'en connaissant la branche tirée : le réseau, qui ne la reçoit pas en
+entrée, avait appris par c\oe ur l'issue de chacune des quelque 16\,700 bifurcations de son jeu d'entraînement. Il ne mesurait
+plus le flou inhérent à l'erreur quadratique, mais sa capacité à mémoriser.
+
+Porter le jeu d'entraînement à 400\,000 transitions (5,6 passages) supprime le phénomène : la validation reste stable (0,5~\%
+au-dessus de son minimum en fin d'entraînement), la perte d'entraînement reste au-dessus du plancher, et le rapport au plancher
+sur le test revient à 1,01. Le changement s'applique à toutes les familles et laisse le budget apparié intact. Le run
+écarté n'entre dans aucune analyse ; ses journaux sont conservés dans le dépôt.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_surapprentissage.pdf}
+  \caption{Régression à $p = 0{,}3$ entraînée sur 100\,000 transitions (à gauche) et sur 400\,000 (à droite), avec le même
+  nombre de pas. À gauche, la perte d'entraînement passe sous le plancher de Bayes et la validation remonte : le modèle
+  mémorise l'issue des bifurcations. À droite, les deux courbes restent au-dessus du plancher.}
+  \label{fig:surapprentissage}
+\end{figure}
+
+Cet incident a conduit à ajouter une alerte automatique aux courbes d'entraînement de chaque run. Elle se déclenche quand la
+perte d'entraînement d'une régression passe sous le plancher de Bayes, ou quand la pente du logarithme de la perte de
+validation, sur la seconde moitié de l'entraînement, est positive et grande devant son erreur type. Une première version, qui
+comparait le dernier point de validation à son minimum, produisait de fausses alertes sur la diffusion, dont la validation
+fluctue fortement d'un relevé à l'autre. Aucun des 25 entraînements retenus ne déclenche l'alerte corrigée.
+
+\section{Détails d'entraînement et d'échantillonnage}\label{app:details}
+
+\paragraph{Commun aux trois familles.} Optimiseur AdamW ($\beta_1 = 0{,}9$, $\beta_2 = 0{,}99$, sans décroissance des poids),
+taux d'apprentissage de $2\cdot10^{-4}$ atteint après 500 pas de montée linéaire puis décroissant jusqu'à 10~\% de cette
+valeur, gradients écrêtés à une norme de 1, calcul en demi-précision. Entrée : les 4 dernières images empilées et l'action.
+Validation tous les 2\,000 pas, point de reprise tous les 1\,000 pas.
+
+\paragraph{Diffusion.} Préconditionnement d'EDM avec $\sigma_{\text{data}} = 0{,}5$, niveau de bruit d'entraînement
+$\ln\sigma\sim\mathcal N(-1{,}2\,;\,1{,}2^2)$ \parencite{karras2022edm}. Échantillonneur d'Euler sur le calendrier de Karras,
+avec $\sigma_{\max} = 80$, $\sigma_{\min} = 0{,}002$ et $\rho = 7$, pour $n \in \{1, 3, 5, 20\}$ pas. À $n = 1$, l'échantillon
+est la sortie du débruiteur au niveau $\sigma_{\max}$.
+
+\paragraph{Jetons.} Le VQ-VAE code chaque image en une grille de $8\times8$ jetons (ou $16\times16$ pour la grille fine) avec
+une perte d'engagement \parencite{vandenoord2017vqvae} ; les codes inutilisés sont réinitialisés pendant l'entraînement. Il
+reçoit 40~\% du budget, soit 13\,920 pas, et le Transformer causal les 20\,880 restants. Le Transformer prédit les jetons de
+l'image suivante un par un, conditionné par les jetons du contexte et l'action, et l'échantillonnage se fait à température 1.
+
+\paragraph{Mesure du risque.} Pour un état, le coût de contact à l'horizon $k$ est le nombre de pas, parmi les $k$ suivants, où
+l'agent chevauche l'ennemi. Comme deux bifurcations sont séparées de 6 pas, une seule bifurcation intervient pour $k \le 5$, et
+$C^\star = p\,C_A + (1-p)\,C_B$ est exact.
+
+\section{Résultats par graine}\label{app:graines}
+
+\begin{table}[H]
+  \centering\footnotesize\setlength{\tabcolsep}{4pt}
+  \input{tableaux/par_graine.tex}
+  \caption{Mesures par graine pour le c\oe ur de l'étude ($p = 0{,}3$, 2\,000 états de test). L'intervalle de confiance de
+  $\phat$ est l'intervalle binomial exact de Clopper-Pearson à 95~\%. Pour la régression, $\phat$ n'est pas donné, faute d'images
+  nettes en nombre suffisant.}
+  \label{tab:graines}
+\end{table}
+
+\section{Le débruiteur exact utilisé comme référence}\label{app:exact}
+
+Notre jeu permet de calculer ce que ferait un débruiteur parfait, ce qui sert de référence au balayage du bruit
+(figure~\ref{fig:sigma}) et à la question~3.
+
+\paragraph{Forme fermée.} Pour un état donné, l'image suivante vaut $A$ avec la probabilité $p$ et $B$ sinon. Si l'on observe
+$x = Y + \sigma\varepsilon$, avec $\varepsilon$ un bruit gaussien standard, le débruiteur qui minimise l'erreur quadratique
+renvoie la moyenne a posteriori $D(x;\sigma) = w\,A + (1-w)\,B$, où $w$ est la probabilité a posteriori de la branche $A$ :
+\begin{equation}
+  \operatorname{logit} w \;=\; \operatorname{logit} p \;+\; \frac{\lVert x - B\rVert^2 - \lVert x - A\rVert^2}{2\sigma^2}
+  \;=\; \operatorname{logit} p \;+\; \frac{\langle x,\, A - B\rangle}{\sigma^2} \;-\; \frac{\lVert A\rVert^2 - \lVert B\rVert^2}{2\sigma^2}.
+\end{equation}
+Un échantillonneur d'Euler à un pas part de $x = \sigma\,n$, un bruit pur, et renvoie $D(x;\sigma)$. Le terme
+$\langle x, A-B\rangle/\sigma^2$ suit alors une loi normale centrée d'écart-type $\delta/\sigma$. Deux régimes en découlent. Si
+$\sigma$ est grand devant $\delta$, ce terme est petit, $w$ reste proche de $p$ et l'image est le mélange flou attendu. Si $\sigma$
+est petit devant $\delta$, le bruit tiré suffit à pousser $w$ vers 0 ou vers 1 : l'image sort nette, du côté choisi au hasard par
+le bruit. Dans notre jeu, $\delta$ vaut environ 15,2 à l'échelle du réseau (moyenne quadratique sur les états de test). Les
+courbes de référence de la figure~\ref{fig:sigma} sont obtenues sur 300 états de test, avec 40 tirages de bruit par état.
+
+\paragraph{Pourquoi les très petits $\sigma$ ne sont pas interprétables.} Le réseau a été entraîné sur des images bruitées
+$Y + \sigma\varepsilon$, dont la moyenne par pixel vaut celle des images du jeu, $-0{,}77$. Un bruit pur de niveau $\sigma$ a une
+moyenne nulle, à $\sigma/\sqrt{12\,288}$ près pour une image de $64\times64\times3$ valeurs. Son écart à la moyenne attendue vaut
+donc environ 85 de ces écarts-types à $\sigma = 1$, 8,5 à $\sigma = 10$ et 1,1 à $\sigma = 80$. Aux petits $\sigma$, le point de
+départ est très loin de ce que le réseau a vu, et un échec y est attendu pour cette seule raison.
+
+\paragraph{Le biais de discrétisation attendu.} La même forme fermée, réduite à une dimension, permet de simuler l'échantillonneur
+d'Euler complet avec le débruiteur exact et le calendrier de bruit utilisé ($\sigma_{\max} = 80$, soit environ $5{,}25\,\delta$).
+Ce calcul donne $\phat = 0{,}187$ à 3 pas, 0,230 à 5 pas et 0,270 à 20 pas pour $p = 0{,}3$ : la discrétisation seule
+sous-représenterait la branche minoritaire. C'est la référence grise de la figure~\ref{fig:calibration}. Il s'agit d'une
+idéalisation (une dimension, débruiteur exact), qui ne prédit pas le comportement du réseau entraîné : celui-ci est plus proche
+de $p$.
+
+\section{Sensibilité au seuil $\rho_{\max}$}\label{app:sensibilite}
+
+Le seuil $\rho_{\max}$ qui sépare les images \enquote{autre} des autres est réglé sur un bruit synthétique (section~\ref{sec:instrument}).
+Le fichier d'évaluation de chaque modèle conserve $\ahat$ et $\rho$ pour chacun des 2\,000 états de test : on peut reclasser les
+mêmes prédictions avec un autre seuil, sans réévaluer les modèles (tableau~\ref{tab:sensibilite}).
+
+\begin{table}[H]
+  \centering\footnotesize
+  \input{tableaux/sensibilite.tex}
+  \caption{Part des prédictions classées \enquote{autre} et \enquote{floue} (\%) selon le seuil, moyenne sur trois graines à $p = 0{,}3$.
+  Le seuil retenu vaut 0,160.}
+  \label{tab:sensibilite}
+\end{table}
+
+Entre la moitié et le double du seuil, la part d'\enquote{autre} passe de 3,6 à 1,3~\% pour la régression, de 10,4 à 3,2~\% pour
+la diffusion à 3 pas et de 54,1 à 52,5~\% pour les jetons. La diffusion à un pas reste à 100~\% d'images \enquote{autre} même avec
+un seuil doublé : toutes ses images sont à plus de 0,32 du segment $[B, A]$, avec une distance médiane de 0,36 à 0,41 selon la
+graine. La régression reste floue dans 96 à 98~\% des cas. Seule la diffusion à 3 pas est sensible au seuil bas, qui fait passer
+une partie de ses rares images floues dans la catégorie \enquote{autre}. Sur les images synthétiques, en revanche, le seuil divisé
+par deux ne reconnaît plus aucune image pure bruitée.
+
+\section{Prévoir le suivi à 16 pas à partir de mesures à un pas}\label{app:suivi}
+
+Le suivi à 16 pas coûte cher à mesurer ; on peut se demander si une mesure à un pas suffit à le prévoir. Sur les 9 modèles à
+jetons de l'axe $K$, la corrélation de rang de Spearman avec le suivi à 16 pas vaut $-0{,}97$ pour l'erreur quadratique par pixel
+à un pas, et 0,59 pour le rappel du petit objet. Sur ces neuf points, l'erreur à un pas range les modèles presque dans le même
+ordre que le suivi à long terme, le rappel beaucoup moins, ce qui s'accorde avec sa saturation (section~\ref{sec:resultats},
+question~4). Neuf points issus d'une seule famille ne permettent pas d'aller plus loin.
+
+\section{Reproduire ces résultats}\label{app:reproduire}
+
+Le code et une copie légère des résultats de la campagne sont dans le dépôt du projet. Cette copie, d'environ 16~Mo, contient pour
+chacun des 25 entraînements ses mesures d'évaluation, son journal d'entraînement et les coordonnées $\ahat$ et $\rho$ de ses
+2\,000 prédictions de test, mais pas les poids des réseaux. Toutes les figures et tous les tableaux de ce rapport s'en déduisent en
+quelques minutes, sans GPU, par un script unique (\texttt{rapport/make\_figures.py}). Les données d'entraînement se régénèrent à
+l'identique à partir de leurs graines, et les 25 entraînements se relancent par une seule commande, pour environ 47~heures sur un
+GPU T4. La planification (tableau~\ref{tab:planification}) demande à part environ 10~heures de T4 ; ses résultats sont dans la
+même copie (\texttt{planning.json} de chaque run).
+
+\end{document}

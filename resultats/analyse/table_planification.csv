@@ -1,0 +1,6 @@
+joueur,graines,parties,score,contacts_par_partie,ramassages_par_partie
+bot aléatoire,1,20,-4.1,4.15,0.05
+bot expert,1,20,1.75,0.0,1.75
+"planificateur, vrai jeu",1,20,0.8,0.3,1.1
+"planificateur, A. Régression",3,20,1.0333333333333332,0.05000000000000001,1.0833333333333333
+"planificateur, B. Diffusion (EDM) n=3",3,20,0.9333333333333332,0.08333333333333333,1.0166666666666666

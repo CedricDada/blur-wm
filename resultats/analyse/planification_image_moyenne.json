@@ -1,0 +1,57 @@
+{
+ "p": 0.3,
+ "seed": 0,
+ "modele": "image moyenne exacte, lecteur doux",
+ "configurations": {
+  "premiere": {
+   "model": "vrai-jeu-moyenne",
+   "p": 0.3,
+   "n_games": 50,
+   "steps": 100,
+   "seed": 0,
+   "config": {
+    "candidates": 64,
+    "horizon": 8,
+    "samples": 1,
+    "lam": 0.5,
+    "reader": "soft",
+    "k_ctx": 4,
+    "max_rows": 2048
+   },
+   "score": 1.04,
+   "score_sd": 0.5699982098074287,
+   "contacts": 0.02,
+   "contacts_sd": 0.14142135623730948,
+   "pickups": 1.06,
+   "pickups_sd": 0.5499536158548617,
+   "agent_lost": 0.0,
+   "predictions": 2560000,
+   "seconds": 216.00834155082703
+  },
+  "finale": {
+   "model": "vrai-jeu-moyenne",
+   "p": 0.3,
+   "n_games": 20,
+   "steps": 100,
+   "seed": 0,
+   "config": {
+    "candidates": 32,
+    "horizon": 8,
+    "samples": 1,
+    "lam": 0.5,
+    "reader": "soft",
+    "k_ctx": 4,
+    "max_rows": 2048
+   },
+   "score": 0.8,
+   "score_sd": 0.5231483637805969,
+   "contacts": 0.05,
+   "contacts_sd": 0.22360679774997896,
+   "pickups": 0.85,
+   "pickups_sd": 0.4893604849295929,
+   "agent_lost": 0.0,
+   "predictions": 512000,
+   "seconds": 44.968467235565186
+  }
+ }
+}

@@ -1,0 +1,233 @@
+{
+ "lecture": "ordre de grandeur : 25 images par classe au plus, pour chaque run",
+ "p": 0.3,
+ "rho_max": 0.15988816883972015,
+ "cibles": {
+  "core-tokens-K256-p0.30-s0:tau=1": {
+   "nette-A": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.1348705794270218,
+     "agent": 0.329448433915846,
+     "reste": 0.5356809866201715
+    },
+    "rho_median": 0.021891657217120452,
+    "classe_sur_le_rail": {
+     "nette-A": 25
+    }
+   },
+   "nette-B": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.19904926185918334,
+     "agent": 0.2628579962701281,
+     "reste": 0.5380927418311853
+    },
+    "rho_median": 0.020347852738101458,
+    "classe_sur_le_rail": {
+     "nette-B": 25
+    }
+   },
+   "autre": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.11339017546603863,
+     "agent": 0.5762832392422527,
+     "reste": 0.3103265852916599
+    },
+    "rho_median": 0.6939086058156243,
+    "classe_sur_le_rail": {
+     "nette-A": 4,
+     "nette-B": 15,
+     "autre": 6
+    }
+   }
+  },
+  "core-tokens-K256-p0.30-s1:tau=1": {
+   "nette-A": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.23488197629475407,
+     "agent": 0.2967671111436839,
+     "reste": 0.46835091252351424
+    },
+    "rho_median": 0.02018700780062635,
+    "classe_sur_le_rail": {
+     "nette-A": 25
+    }
+   },
+   "nette-B": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.16793823034853106,
+     "agent": 0.30989910819071087,
+     "reste": 0.5221626614209112
+    },
+    "rho_median": 0.0210837782739248,
+    "classe_sur_le_rail": {
+     "nette-B": 25
+    }
+   },
+   "autre": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.1189551640873686,
+     "agent": 0.750431547725718,
+     "reste": 0.13061328818686918
+    },
+    "rho_median": 0.5830222395319455,
+    "classe_sur_le_rail": {
+     "nette-A": 5,
+     "nette-B": 13,
+     "autre": 7
+    }
+   }
+  },
+  "core-tokens-K256-p0.30-s2:tau=1": {
+   "nette-A": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.23258919697351754,
+     "agent": 0.31891090030792013,
+     "reste": 0.44849990267566886
+    },
+    "rho_median": 0.01913925047508404,
+    "classe_sur_le_rail": {
+     "nette-A": 25
+    }
+   },
+   "nette-B": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.24341017328375003,
+     "agent": 0.2514648932156421,
+     "reste": 0.505124933452585
+    },
+    "rho_median": 0.01894138092382219,
+    "classe_sur_le_rail": {
+     "nette-B": 25
+    }
+   },
+   "autre": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.13207164151655829,
+     "agent": 0.6210656217381908,
+     "reste": 0.2468627367452047
+    },
+    "rho_median": 0.58272983426855,
+    "classe_sur_le_rail": {
+     "nette-A": 4,
+     "nette-B": 14,
+     "autre": 7
+    }
+   }
+  },
+  "core-diffusion-p0.30-s0:n=1": {
+   "autre": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.0819173359043571,
+     "agent": 0.04256784950092035,
+     "reste": 0.8755148145946049
+    },
+    "rho_median": 0.3836005765215392,
+    "classe_sur_le_rail": {
+     "nette-A": 2,
+     "nette-B": 9,
+     "floue": 14
+    }
+   }
+  },
+  "core-diffusion-p0.30-s0:n=3": {
+   "nette-A": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.17478063593370471,
+     "agent": 0.20204743644434692,
+     "reste": 0.6231719276108991
+    },
+    "rho_median": 0.037610997515999514,
+    "classe_sur_le_rail": {
+     "nette-A": 25
+    }
+   },
+   "nette-B": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.13986283791500262,
+     "agent": 0.16627470669754632,
+     "reste": 0.6938624553750915
+    },
+    "rho_median": 0.035811750418382325,
+    "classe_sur_le_rail": {
+     "nette-B": 25
+    }
+   },
+   "floue": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.854807199783441,
+     "agent": 0.026389976110731347,
+     "reste": 0.11880282410374392
+    },
+    "rho_median": 0.0967768647383187,
+    "classe_sur_le_rail": {
+     "floue": 25
+    }
+   },
+   "autre": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.3146193480566819,
+     "agent": 0.25630067268719464,
+     "reste": 0.42907997925589236
+    },
+    "rho_median": 0.3277370337878486,
+    "classe_sur_le_rail": {
+     "nette-A": 7,
+     "nette-B": 8,
+     "autre": 10
+    }
+   }
+  },
+  "core-regression-p0.30-s0:main": {
+   "nette-B": {
+    "n_images": 8,
+    "part_energie": {
+     "ennemi": 0.9984922162599247,
+     "agent": 0.00054401311109074,
+     "reste": 0.0009637706269348
+    },
+    "rho_median": 0.10363594206329206,
+    "classe_sur_le_rail": {
+     "nette-B": 8
+    }
+   },
+   "floue": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.5800270308803473,
+     "agent": 0.24511798947321528,
+     "reste": 0.1748549793821431
+    },
+    "rho_median": 0.007485492930047263,
+    "classe_sur_le_rail": {
+     "floue": 25
+    }
+   },
+   "autre": {
+    "n_images": 25,
+    "part_energie": {
+     "ennemi": 0.001744597304638762,
+     "agent": 0.05057065422951267,
+     "reste": 0.9476847484656744
+    },
+    "rho_median": 0.32553325368624325,
+    "classe_sur_le_rail": {
+     "floue": 25
+    }
+   }
+  }
+ }
+}

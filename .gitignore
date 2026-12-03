@@ -1,0 +1,62 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+*.egg-info/
+
+# Poids des réseaux
+*.pt
+*.ckpt
+
+# Données, runs et sorties d'analyse : produits par les scripts, seul le README de chaque dossier est versionné
+data/*
+!data/README.md
+!data/.gitkeep
+runs/*
+!runs/README.md
+!runs/.gitkeep
+reports/*
+!reports/README.md
+!reports/.gitkeep
+
+# Répétition générale (scripts/dry_run.py) : résultats simulés
+data_dryrun/
+runs_dryrun/
+
+# Tableaux NumPy : seuls ceux de la copie légère des résultats sont versionnés
+*.npz
+!resultats/runs/*/eval_arrays.npz
+
+# Les GIF du README sont versionnés
+!assets/readme/*.gif
+
+# Documents de travail, restés en local
+animations/
+animations/scenes
+docs/
+notebooks/
+flou-etat/
+flou_etat/
+TODO.md
+log.txt
+CONSIGNES_nouveau_depot.md
+
+# Identifiants
+.env
+
+# Fichiers auxiliaires LaTeX (main.pdf reste versionné)
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.log
+*.lot
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
+*-SAVE-ERROR
